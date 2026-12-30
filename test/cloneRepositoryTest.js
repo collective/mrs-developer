@@ -21,12 +21,22 @@ describe('cloneRepository', () => {
     expect(exists).to.be.true;
   });
 
-  it('puts the repository in ./src/develop with a partial (noDeep) clone', async () => {
-    const repo = await developer
-      .cloneRepository('repo1', './test/src/develop/repo1', './test/fake-remote/repo1', null, { filterBlobs: true, tag: '1.0.0' });
+  it('limits a filtered clone to the requested tag, even with a branch set', async () => {
+    const repo = await developer.cloneRepository(
+      'repo1',
+      './test/src/develop/repo1',
+      './test/fake-remote/repo1',
+      null,
+      { filterBlobs: true, tag: '1.0.0', branch: 'staging' },
+    );
 
-    const branches = await repo.branchLocal();
-    expect(branches.all[0]).to.be.equals('(no');
+    expect(await repo.revparse(['--abbrev-ref', 'HEAD'])).to.equal('HEAD');
+    expect(await repo.revparse(['HEAD'])).to.equal(
+      await repo.revparse(['refs/tags/1.0.0']),
+    );
+    expect(
+      await repo.raw(['for-each-ref', '--format=%(refname)', 'refs/remotes']),
+    ).to.equal('');
   });
 
   it('gets the repository remotes', async () => {
