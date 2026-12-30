@@ -63,9 +63,10 @@ function cloneRepository(name, path, url, fetchUrl, options = {}) {
       console.log(chalk.green(`✓ cloned ${name} at ${path}`));
     })
     .then(() => simpleGit(path))
-    .catch((err) =>
-      console.error(chalk.red(`Cannot clone ${fetchUrl || url}`, err)),
-    );
+    .catch((err) => {
+      console.error(chalk.red(`Cannot clone ${fetchUrl || url}`, err));
+      throw err;
+    });
 }
 
 function setHead(name, repository, settings, options) {
@@ -162,7 +163,7 @@ function setHead(name, repository, settings, options) {
                   console.log(
                     chalk.green(`✓ update ${name} to branch ${branch}`),
                   ),
-                () => {
+                (err) => {
                   console.error(
                     chalk.red(`✗ branch ${branch} does not exist in ${name}`),
                   );
@@ -177,6 +178,7 @@ function setHead(name, repository, settings, options) {
                         ),
                       );
                   }
+                  throw err;
                 },
               );
           });
@@ -198,7 +200,10 @@ function openRepository(name, path) {
       }
     })
     .then(() => simpleGit(path))
-    .catch((err) => console.error(chalk.red(`Cannot open ${path}`, err)));
+    .catch((err) => {
+      console.error(chalk.red(`Cannot open ${path}`, err));
+      throw err;
+    });
 }
 
 function checkoutRepository(name, root, settings, options) {
@@ -231,7 +236,12 @@ function checkoutRepository(name, root, settings, options) {
         fallbackToDefaultBranch,
         forceDefaultBranch,
       })
-        .then(() => git.log())
+        .then((result) => {
+          if (result && result.abort) {
+            throw new Error(`Cannot checkout ${name}`);
+          }
+          return git.log();
+        })
         .then((commits) => {
           const tags = commits.latest.refs
             .split(', ')
@@ -239,8 +249,7 @@ function checkoutRepository(name, root, settings, options) {
           return tags.length > 0 ? tags[0].slice(5) : '';
         });
     } else {
-      console.error(chalk.red(`Cannot checkout ${name}`));
-      return Promise.resolve(false);
+      throw new Error(`Cannot checkout ${name}`);
     }
   });
 }
@@ -280,12 +289,7 @@ async function developPackages(pkgs, options) {
     (name) => async () => await developPackage(pkgs[name], name, options),
   );
 
-  let results = [];
-  try {
-    results = await parallel(tasks);
-  } catch (err) {
-    console.log('Error:', err);
-  }
+  const results = await parallel(tasks);
 
   results.forEach(({ gitTag, pkgPaths, name }) => {
     const pkg = pkgs[name];
