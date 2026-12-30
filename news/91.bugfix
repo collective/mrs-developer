@@ -1,0 +1,1 @@
+Propagate repository operation failures to a non-zero CLI exit status. @wesleybl
