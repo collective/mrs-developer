@@ -170,7 +170,7 @@ Properties:
 - `tag`: Optional. Tag name.
 - `develop`: Optional. Boolean, can be toggled on/off to activate/deactivate a package. If activated, then deactivated afterwards, the package gets removed from `jsconfig` maintaining the synchronization with `mrs.developer.json`. Default is `true`.
 - `output`: Optional. Output directory override per repository.
-- `filterBlobs`: Optional. Used together with `tag` or `branch`, it creates a partial clone defaulting to the tag or branch specified. This partial clone won't clone the whole repository, but only the tag or branch specified.
+- `filterBlobs`: Optional boolean. With `tag` or `branch`, limits the initial clone to that ref and its history. If the remote supports partial clones, Git downloads file contents for the checkout and fetches historical contents on demand. For local repositories, use a `file://` URL with filtering enabled; Git ignores blob filters for plain paths. Later runs can still fetch other branches and tags; omit `--no-fetch` when switching to a ref that is not available locally. `--last-tag` and `--force-default-branch` do not limit the initial clone to one ref.
 
 ## Usage with (non-TypeScript) React
 

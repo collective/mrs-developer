@@ -1,0 +1,1 @@
+Speed up `filterBlobs` by limiting the initial clone to the requested branch or tag and avoiding redundant fetches. @wesleybl

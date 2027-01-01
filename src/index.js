@@ -34,35 +34,52 @@ function getRepoDir({ root, output }, { output: pkgOutput } = {}) {
   return repoDir;
 }
 
-function getDefaultBranch(repository) {
-  return repository
-    .revparse(['--abbrev-ref', 'origin/HEAD'])
-    .then((result) => result.replace('origin/', ''));
+async function getDefaultBranch(repository, noFetch) {
+  let ref = await repository.revparse([
+    '--abbrev-ref',
+    '--revs-only',
+    'origin/HEAD',
+  ]);
+  if (!ref && !noFetch) {
+    await repository.remote(['set-head', 'origin', '--auto']);
+    ref = await repository.revparse(['--abbrev-ref', 'origin/HEAD']);
+  }
+  if (!ref) {
+    throw new Error('Cannot determine the default branch without origin/HEAD.');
+  }
+  return ref.replace(/^origin\//, '');
 }
 
 function cloneRepository(name, path, url, fetchUrl, options = {}) {
   console.log(`Cloning ${name} from ${fetchUrl || url}...`);
-  const { filterBlobs, tag, branch } = options;
-  const cloneOptions =
-    filterBlobs && (tag || branch)
-      ? ['-b', tag || branch, '--filter=blob:none']
-      : undefined;
+  const { filterBlobs, tag, branch, singleBranch = true } = options;
+  const ref = filterBlobs && (tag || branch);
+  const cloneOptions = ref ? ['-b', ref, '--filter=blob:none'] : [];
+  if (ref && singleBranch) {
+    cloneOptions.push('--single-branch');
+  }
   return simpleGit()
     .clone(getRemotePath(fetchUrl || url), path, cloneOptions)
-    .then(() => {
+    .then(async () => {
+      const repository = simpleGit(path);
+      if (ref && singleBranch) {
+        // Limit only the initial clone; later fetches can discover other branches.
+        await repository.addConfig(
+          'remote.origin.fetch',
+          '+refs/heads/*:refs/remotes/origin/*',
+        );
+      }
       if (fetchUrl) {
-        return simpleGit(path).remote([
+        await repository.remote([
           'set-url',
           '--push',
           'origin',
           getRemotePath(url),
         ]);
       }
-    })
-    .then(() => {
       console.log(chalk.green(`✓ cloned ${name} at ${path}`));
+      return repository;
     })
-    .then(() => simpleGit(path))
     .catch((err) => {
       console.error(chalk.red(`Cannot clone ${fetchUrl || url}`, err));
       throw err;
@@ -96,11 +113,26 @@ function setHead(name, repository, settings, options) {
       }
     });
   }
-  return promise.then((res) => {
+  return promise.then(async (res) => {
     if (!!res && res.abort) {
       return { abort: true };
     } else {
-      const fetchOrNot = !noFetch ? repository.fetch() : Promise.resolve();
+      let fetchOrNot = Promise.resolve();
+      if (!noFetch) {
+        const fetchTags =
+          settings.filterBlobs &&
+          !forceDefaultBranch &&
+          (lastTag ||
+            (settings.tag &&
+              !(await repository.revparse([
+                '--revs-only',
+                `refs/tags/${settings.tag}`,
+              ]))));
+        fetchOrNot = fetchTags
+          ? repository.fetch(['--tags'])
+          : repository.fetch();
+      }
+      const findDefaultBranch = () => getDefaultBranch(repository, noFetch);
       if (!forceDefaultBranch && lastTag) {
         return fetchOrNot
           .then(() => repository.checkoutLatestTag())
@@ -118,7 +150,7 @@ function setHead(name, repository, settings, options) {
                 chalk.red(`✗ tag ${settings.tag} does not exist in ${name}`),
               );
               if (fallbackToDefaultBranch) {
-                return getDefaultBranch(repository).then((defaultBranch) => {
+                return findDefaultBranch().then((defaultBranch) => {
                   return repository
                     .checkout(defaultBranch)
                     .then(() =>
@@ -136,11 +168,11 @@ function setHead(name, repository, settings, options) {
           );
       } else {
         return fetchOrNot
-          .then(() => getDefaultBranch(repository))
-          .then((defaultBranch) => {
-            let branch = !forceDefaultBranch
-              ? settings.branch || defaultBranch
-              : defaultBranch;
+          .then(
+            () =>
+              (!forceDefaultBranch && settings.branch) || findDefaultBranch(),
+          )
+          .then((branch) => {
             return repository
               .checkout(branch)
               .then(() => {
@@ -163,11 +195,12 @@ function setHead(name, repository, settings, options) {
                   console.log(
                     chalk.green(`✓ update ${name} to branch ${branch}`),
                   ),
-                (err) => {
+                async (err) => {
                   console.error(
                     chalk.red(`✗ branch ${branch} does not exist in ${name}`),
                   );
                   if (fallbackToDefaultBranch) {
+                    const defaultBranch = await findDefaultBranch();
                     return repository
                       .checkout(defaultBranch)
                       .then(() =>
@@ -224,15 +257,25 @@ function checkoutRepository(name, root, settings, options) {
   } else if (fetchHttps && settings.https) {
     fetchUrl = settings.https;
   }
-  const promise = !fs.existsSync(pathToRepo)
-    ? cloneRepository(name, pathToRepo, url, fetchUrl, settings)
+  const cloning = !fs.existsSync(pathToRepo);
+  const singleBranch = !lastTag && !forceDefaultBranch;
+  const narrowedClone =
+    cloning &&
+    singleBranch &&
+    settings.filterBlobs &&
+    (settings.tag || settings.branch);
+  const promise = cloning
+    ? cloneRepository(name, pathToRepo, url, fetchUrl, {
+        ...settings,
+        singleBranch,
+      })
     : openRepository(name, pathToRepo);
   return promise.then((git) => {
     if (git) {
       return setHead(name, git, settings, {
         reset,
         lastTag,
-        noFetch,
+        noFetch: noFetch || narrowedClone,
         fallbackToDefaultBranch,
         forceDefaultBranch,
       })
@@ -240,7 +283,7 @@ function checkoutRepository(name, root, settings, options) {
           if (result && result.abort) {
             throw new Error(`Cannot checkout ${name}`);
           }
-          return git.log();
+          return git.log({ maxCount: 1 });
         })
         .then((commits) => {
           const tags = commits.latest.refs
